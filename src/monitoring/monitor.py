@@ -48,14 +48,16 @@ class ModelMonitor:
         Returns:
             Dictionary of drift metrics.
         """
-        baseline = baseline_data or self.baseline_data
+        baseline = baseline_data if baseline_data is not None else self.baseline_data
         if baseline is None:
             baseline = current_data
 
         drift_scores = {}
 
         for col in current_data.columns:
-            if current_data[col].dtype in [np.float64, np.int64]:
+            if col in baseline.columns and pd.api.types.is_numeric_dtype(
+                current_data[col]
+            ):
                 current_mean = current_data[col].mean()
                 baseline_mean = baseline[col].mean()
                 baseline_std = baseline[col].std()
