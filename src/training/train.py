@@ -12,6 +12,10 @@ from sklearn.datasets import make_classification
 from sklearn.ensemble import RandomForestClassifier
 from sklearn.model_selection import GridSearchCV, train_test_split
 
+# RandomForest models store their trees in this type; it must be trusted
+# explicitly for MLflow's skops-based serialization to load them again.
+TRUSTED_SKLEARN_TYPES = ["sklearn.tree._tree.Tree"]
+
 
 class ModelTrainer:
     """Handles model training with experiment tracking."""
@@ -24,7 +28,8 @@ class ModelTrainer:
         """
         self.experiment_name = experiment_name
         mlflow.set_experiment(experiment_name)
-        self.model = None
+        self.model: RandomForestClassifier | None = None
+        self.model_uri: str | None = None
         self.metrics: dict[str, float] = {}
 
     def prepare_data(self, n_samples: int = 1000, n_features: int = 20) -> tuple:
@@ -79,7 +84,10 @@ class ModelTrainer:
             train_score = model.score(X_train, y_train)
             mlflow.log_metric("train_accuracy", train_score)
 
-            mlflow.sklearn.log_model(model, "model")
+            model_info = mlflow.sklearn.log_model(
+                model, name="model", skops_trusted_types=TRUSTED_SKLEARN_TYPES
+            )
+            self.model_uri = model_info.model_uri
 
             self.model = model
             return model
@@ -136,6 +144,26 @@ class ModelTrainer:
         return self.metrics
 
 
+def load_csv_data(path: str, target_column: str = "target") -> tuple:
+    """Load a CSV file and split it into train/test sets.
+
+    Args:
+        path: CSV file with numeric feature columns and a target column.
+        target_column: Name of the label column.
+
+    Returns:
+        Tuple of (X_train, X_test, y_train, y_test).
+    """
+    import pandas as pd
+
+    df = pd.read_csv(path)
+    if target_column not in df.columns:
+        raise ValueError(f"Column '{target_column}' not found in {path}")
+    X = df.drop(columns=[target_column]).to_numpy()
+    y = df[target_column].to_numpy()
+    return train_test_split(X, y, test_size=0.2, random_state=42)
+
+
 def train_production_model(
     data_path: str | None = None, experiment_name: str = "production"
 ) -> RandomForestClassifier:
@@ -150,16 +178,17 @@ def train_production_model(
     """
     trainer = ModelTrainer(experiment_name=experiment_name)
 
-    X_train, X_test, y_train, y_test = trainer.prepare_data(n_samples=2000)
+    if data_path:
+        X_train, X_test, y_train, y_test = load_csv_data(data_path)
+    else:
+        X_train, X_test, y_train, y_test = trainer.prepare_data(n_samples=2000)
 
     model = trainer.train(X_train, y_train)
 
     trainer.evaluate(X_test, y_test)
 
-    active_run = mlflow.active_run()
-    if active_run is None:
-        raise RuntimeError("Active MLflow run required to register model")
-    mlflow.register_model(f"runs:/{active_run.info.run_id}/model", "ProductionModel")
+    assert trainer.model_uri is not None
+    mlflow.register_model(trainer.model_uri, "ProductionModel")
 
     return model
 
